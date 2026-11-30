@@ -1,4 +1,4 @@
-Exhausted Resource Markers - 1.2.1
+Exhausted Resource Markers - 1.2.2
 
 Are you tired of not knowing if you build over tree or rocks or iron or other resources? I was, so I made this simple mod to show markers, 
 either press F9 or try to build something, it will show markers for every type of resource. This way you can avoid building over resources 
@@ -7,6 +7,13 @@ and blocking their respawn, and my goldfish memory is too bad to remember where 
 
 CHANGELOG
 ---------
+1.2.2
+
+- Fixed a bug that could leave markers using the fallback effect until you
+  rejoined the world. The mod now retries the custom beam and switches
+  back automatically when it becomes available.
+
+
 1.2.1
 
 - Fixed missing resource node markers when mined loot is left on the ground.

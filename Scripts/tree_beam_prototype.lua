@@ -5,10 +5,11 @@ local MOVABLE = 2
 local MESH_HEIGHT_CM = 450
 local EMISSIVE_STRENGTH = 2.5
 local POOL_LIMIT = 24
+local RETRY_SECONDS = 5
 
 return function(valid, log, config)
     local actorClass, mesh
-    local tried, showed = false, false
+    local retryAt, retrying, showed = 0, false, false
     local owned = setmetatable({}, { __mode = "k" })
     local free = {}
     local colorParameter
@@ -27,17 +28,22 @@ return function(valid, log, config)
     end
 
     function prototype.ready()
-        if tried then return valid(actorClass) and valid(mesh) end
-        tried = true
+        if valid(actorClass) and valid(mesh) then return true end
+        if os.clock() < retryAt then return false end
         local ok, loadedClass, loadedMesh = pcall(function()
             return StaticFindObject(SPAWN_CLASS), loadMesh()
         end)
         if not ok or not valid(loadedClass) or not valid(loadedMesh) then
-            log("tree beam prototype asset unavailable; using the original marker effect")
+            retryAt = os.clock() + RETRY_SECONDS
+            if not retrying then
+                log("custom beam asset unavailable; using the fallback and retrying")
+            end
+            retrying = true
             return false
         end
         actorClass, mesh = loadedClass, loadedMesh
-        log("tree beam prototype loaded the custom mesh")
+        log(retrying and "custom beam recovered; switching back from the fallback" or "loaded the custom beam mesh")
+        retrying = false
         return true
     end
 
@@ -122,7 +128,9 @@ return function(valid, log, config)
         if not ok then
             prototype.destroy(actor)
             mesh = nil
-            log("custom beam failed; using the fallback effect: " .. tostring(err))
+            retryAt = os.clock() + RETRY_SECONDS
+            log("custom beam failed; using the fallback and retrying: " .. tostring(err))
+            retrying = true
             return nil
         end
         if not showed then
@@ -134,7 +142,7 @@ return function(valid, log, config)
 
     function prototype.reset()
         actorClass, mesh = nil, nil
-        tried, showed = false, false
+        retryAt, retrying, showed = 0, false, false
         owned = setmetatable({}, { __mode = "k" })
         free = {}
     end
