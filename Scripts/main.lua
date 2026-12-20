@@ -207,6 +207,7 @@ local ZERO_ROTATION = { Pitch = 0, Yaw = 0, Roll = 0 }
 local KEY_CELL_CM = 50 -- markers closer than this share a kye
 local GRID_STRIDE = 1048576 -- packs grid cell x and y into one number, so no strings are built per lookup
 local CLOCK_CHECK_EVERY = 8 -- check the time budget frequently during object scans
+local scanCheckEvery = CLOCK_CHECK_EVERY
 local SPAWN_CLOCK_CHECK_EVERY = 4 -- spawning is slower, so the clock is checked more often
 local MAX_CONSECUTIVE_FAILURES = 10 -- this many errors in a row switch the mod off until restart
 local MAX_SPAWN_FAILURES = 3
@@ -263,6 +264,27 @@ local foliageTypeMemo = {}
 -- milliseconds, os.clock is wall time on windows so it works as a timer
 local function now()
     return os.clock() * 1000
+end
+
+-- Temporary profiling. Aggregate slow operations to avoid flooding the log.
+local PROFILE_SLOW_MS = 12
+local profileSamples, profileLastReport = {}, now()
+local function profileRecord(name, elapsed)
+    if elapsed < PROFILE_SLOW_MS then return end
+    local sample = profileSamples[name] or { count = 0, maximum = 0 }
+    sample.count = sample.count + 1
+    sample.maximum = math.max(sample.maximum, elapsed)
+    profileSamples[name] = sample
+end
+local function profileReport()
+    local time = now()
+    if time - profileLastReport < 15000 then return end
+    profileLastReport = time
+    for name, sample in pairs(profileSamples) do
+        log(string.format("profile slow %s: %d calls >= %.0f ms, max %.1f ms",
+            name, sample.count, PROFILE_SLOW_MS, sample.maximum))
+    end
+    profileSamples = {}
 end
 
 -- first 5 times, then every 100th, so a repeating error can't flood UE4SS.log
@@ -637,6 +659,7 @@ local SURFACE_BEAM_LABELS = {
 }
 
 local function surfaceBeamVector(world, vector, label)
+    local traceStarted = now()
     local ok, groundZ = pcall(function()
         local library = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
         if not isValid(library) then return nil end
@@ -652,6 +675,7 @@ local function surfaceBeamVector(world, vector, label)
             return point.Z
         end
     end)
+    profileRecord("surface trace", now() - traceStarted)
     local z = ok and groundZ and math.max(vector.Z, groundZ + 12) or vector.Z
     if config.diagnostics then
         log(string.format("%s beam placement at (%.0f, %.0f): spawner Z %.0f, surface Z %s, beam Z %.0f, height %.0f cm",
@@ -768,26 +792,27 @@ local function countInto(map, key)
     map[key] = (map[key] or 0) + 1
 end
 
--- Empty foliage results can be reused briefly near the original scan point.
--- Keep the original timestamp and position when reusing them.
-local function canReuseEmptyFoliage(origin)
-    return cache ~= nil and cache.emptyFoliageOrigin ~= nil
-        and distanceSq2D(cache.emptyFoliageOrigin, origin) <= CACHE_MARGIN_SQ / 4
-        and now() - cache.emptyFoliageAt < math.min(config.cache_rebuild_interval_ms * 2, 120000)
+-- Tree and rock locations have independent expiry and movement checks.
+local function categoryStale(origin, oldOrigin, timestamp, lifetime, marginSq)
+    return oldOrigin == nil or distanceSq2D(origin, oldOrigin) > marginSq
+        or now() - timestamp >= lifetime
 end
 
--- Rebuild after moving beyond the cache margin or when cached data expires.
-local function cacheIsStale(origin)
-    if cache == nil then
-        return true
+local function treeCacheStale(origin)
+    if not cache then return true end
+    local lifetime = config.cache_rebuild_interval_ms
+    local margin = CACHE_MARGIN_SQ
+    if cache.emptyFoliageOrigin then
+        lifetime = math.min(lifetime * 2, 120000)
+        margin = margin / 4
+        return categoryStale(origin, cache.emptyFoliageOrigin, cache.emptyFoliageAt, lifetime, margin)
     end
-    if distanceSq2D(cache.origin, origin) > CACHE_MARGIN_SQ then
-        return true
-    end
-    if config.show_trees and cache.emptyFoliageOrigin and not canReuseEmptyFoliage(origin) then
-        return true
-    end
-    return now() - cache.builtAt > config.cache_rebuild_interval_ms
+    return categoryStale(origin, cache.treeOrigin, cache.treeAt, lifetime, margin)
+end
+
+local function rockCacheStale(origin)
+    return not cache or categoryStale(origin, cache.rockOrigin, cache.rockAt,
+        config.cache_rebuild_interval_ms, CACHE_MARGIN_SQ)
 end
 
 local function gridCell(value)
@@ -835,8 +860,9 @@ end
 
 -- FindAllOf result stored on the job, empty list if it failed
 local function loadList(target, classNameToFind)
-    local started = config.diagnostics and now()
+    local started = now()
     local ok, all = pcall(FindAllOf, classNameToFind)
+    profileRecord("FindAllOf " .. classNameToFind, now() - started)
     if started and target.report then
         local elapsed = now() - started
         if elapsed > target.report.slowestFindMs then
@@ -868,7 +894,7 @@ local function sweepList(target, deadline, every, visit)
         target.index = index
         visit(target, item)
         sinceCheck = sinceCheck + 1
-        if sinceCheck >= every then
+        if sinceCheck >= math.min(every, scanCheckEvery) then
             sinceCheck = 0
             if now() >= deadline then
                 return false
@@ -931,6 +957,34 @@ local function collectSpawnerEntry(current, spawner)
     }
 end
 
+-- Index resource spawners once per location rebuild. Objects far from every
+-- spawner cannot affect any occupancy result.
+local function indexSpawners(spawners)
+    local grid = {}
+    for _, entry in ipairs(spawners) do
+        local key = gridCell(entry.location.x) * GRID_STRIDE + gridCell(entry.location.y)
+        grid[key] = grid[key] or {}
+        grid[key][#grid[key] + 1] = entry.location
+    end
+    return grid
+end
+
+local function nearSpawner(grid, location)
+    if not grid then return false end
+    local x, y = gridCell(location.x), gridCell(location.y)
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            local bucket = grid[(x + dx) * GRID_STRIDE + y + dy]
+            if bucket then
+                for _, point in ipairs(bucket) do
+                    if distanceSq3D(point, location) <= MATCH_SQ then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function collectOccupant(current, object)
     if not isValid(object) then
         return
@@ -939,6 +993,7 @@ local function collectOccupant(current, object)
     if location == nil or distanceSq2D(location, current.origin) > OCCUPANT_REACH_SQ then
         return
     end
+    if not nearSpawner(cache and cache.spawnerGrid, location) then return end
     local name = className(object)
     -- Loose loot does not keep a node occupied. Keep pickups spawned as resources, such as small stones and logs.
     if name == "BP_MapObject_CommonDropItem3D_C" or name:find("Spawner", 1, true) ~= nil then
@@ -1153,7 +1208,7 @@ local function logReport(report)
         return
     end
     if report.cacheRebuilt then
-        if report.foliageReused then log("diag foliage scan skipped: cached empty area") end
+        if report.foliageReused then log("diag foliage scan skipped: cached locations") end
         log(string.format("diag cache rebuilt in %.1f ms: foliage in memory %d (no location %d, within reach %d),"
             .. " spawners %d (listed within reach %d)",
             report.cacheMs, report.foliageTotal, report.foliageWithoutLocation, report.foliageNearby,
@@ -1190,12 +1245,7 @@ end
 local STAGES = {
     -- find foliage
     function(current)
-        if not current.rebuild or not config.show_trees then
-            return true
-        end
-        if canReuseEmptyFoliage(current.origin) then
-            current.emptyFoliageOrigin = cache.emptyFoliageOrigin
-            current.emptyFoliageAt = cache.emptyFoliageAt
+        if not current.rebuildTrees or not config.show_trees then
             current.report.foliageReused = true
             return true
         end
@@ -1210,7 +1260,7 @@ local STAGES = {
     end,
     -- find spawners
     function(current)
-        if not current.rebuild or not config.show_rocks or #config.resource_types == 0 then
+        if not current.rebuildRocks or not config.show_rocks or #config.resource_types == 0 then
             return true
         end
         current.report.spawnerTotal = loadList(current, "PalMapObjectSpawnerBase")
@@ -1222,19 +1272,33 @@ local STAGES = {
     end,
     -- save cache
     function(current)
-        if current.rebuild then
-            if current.foliageScanReliable and #current.foliage == 0 then
-                current.emptyFoliageOrigin = current.origin
-                current.emptyFoliageAt = now()
-            end
-            cache = {
-                origin = current.origin, builtAt = now(), foliage = current.foliage, spawners = current.spawners,
-                emptyFoliageOrigin = current.emptyFoliageOrigin, emptyFoliageAt = current.emptyFoliageAt,
+        if current.rebuildTrees or current.rebuildRocks then
+            local previous = cache or {}
+            local updated = {
+                foliage = previous.foliage or {}, spawners = previous.spawners or {},
+                treeOrigin = previous.treeOrigin, treeAt = previous.treeAt,
+                rockOrigin = previous.rockOrigin, rockAt = previous.rockAt, spawnerGrid = previous.spawnerGrid,
+                emptyFoliageOrigin = previous.emptyFoliageOrigin, emptyFoliageAt = previous.emptyFoliageAt,
             }
+            if current.rebuildTrees then
+                updated.foliage = current.foliage
+                updated.treeOrigin, updated.treeAt = current.origin, now()
+                updated.emptyFoliageOrigin, updated.emptyFoliageAt = nil, nil
+                if current.foliageScanReliable and #current.foliage == 0 then
+                    updated.emptyFoliageOrigin, updated.emptyFoliageAt = current.origin, updated.treeAt
+                end
+            end
+            if current.rebuildRocks then
+                updated.spawners = current.spawners
+                updated.rockOrigin, updated.rockAt = current.origin, now()
+                updated.spawnerGrid = indexSpawners(updated.spawners)
+                occupantCache = nil
+            end
+            cache = updated
             current.report.cacheRebuilt = true
             current.report.cacheMs = now() - current.started
-            current.report.foliageNearby = #current.foliage
-            current.report.spawnersNearby = #current.spawners
+            current.report.foliageNearby = #cache.foliage
+            current.report.spawnersNearby = #cache.spawners
         end
         if cache == nil then
             return true
@@ -1349,15 +1413,18 @@ local function recordFailure(where, err, count)
 end
 
 -- runs stages until one isn't finished or the budget is used up
+local adaptiveBudget
 local function advanceJob()
-    local deadline = now() + config.scan_budget_ms
+    local started = now()
+    local deadline = started + (adaptiveBudget or config.scan_budget_ms)
     job.report.slices = job.report.slices + 1
     while job ~= nil and job.stage <= #STAGES do
         local stage = job.stage
-        local started = config.diagnostics and now()
+        local stageStarted = now()
         local ok, done = pcall(STAGES[stage], job, deadline)
-        if started then
-            local elapsed = now() - started
+        profileRecord("stage " .. stage, now() - stageStarted)
+        if config.diagnostics then
+            local elapsed = now() - stageStarted
             if elapsed > job.report.slowestStageMs then
                 job.report.slowestStageMs, job.report.slowestStage = elapsed, stage
             end
@@ -1369,10 +1436,25 @@ local function advanceJob()
             return
         end
         if not done then
+            local elapsed = now() - started
+            if elapsed > config.scan_budget_ms then
+                adaptiveBudget = math.max(1, (adaptiveBudget or config.scan_budget_ms) / 2)
+                scanCheckEvery = 1
+            else
+                adaptiveBudget = math.min(config.scan_budget_ms, (adaptiveBudget or config.scan_budget_ms) + 0.25)
+                scanCheckEvery = math.min(CLOCK_CHECK_EVERY, scanCheckEvery + 1)
+            end
             return
         end
         job.stage = stage + 1
         if now() >= deadline and job.stage <= #STAGES then
+            if now() - started > config.scan_budget_ms then
+                adaptiveBudget = math.max(1, (adaptiveBudget or config.scan_budget_ms) / 2)
+                scanCheckEvery = 1
+            else
+                adaptiveBudget = math.min(config.scan_budget_ms, (adaptiveBudget or config.scan_budget_ms) + 0.25)
+                scanCheckEvery = math.min(CLOCK_CHECK_EVERY, scanCheckEvery + 1)
+            end
             return
         end
     end
@@ -1388,7 +1470,8 @@ local function startJob(pawn)
     job = {
         world = sessionWorld,
         origin = origin,
-        rebuild = cacheIsStale(origin),
+        rebuildTrees = config.show_trees and treeCacheStale(origin),
+        rebuildRocks = config.show_rocks and rockCacheStale(origin),
         started = now(),
         stage = 1,
         list = nil,
@@ -1542,6 +1625,20 @@ local function deactivate()
     hideAllMarkers()
 end
 
+local stationaryOrigin, stationarySince
+local function refreshDelay(pawn)
+    local location = actorLocation(pawn)
+    local time = now()
+    if not location or not stationaryOrigin or distanceSq2D(location, stationaryOrigin) > 10000 then
+        stationaryOrigin, stationarySince = location, time
+    end
+    local base = config.refresh_interval_ms
+    if stationarySince and time - stationarySince >= 10000 then
+        return math.max(base, math.min(base * 2, 5000))
+    end
+    return base
+end
+
 local function tick()
     if disabled then
         return
@@ -1558,8 +1655,10 @@ local function tick()
     -- markers show when F9 is on or the build menu is open
     if not hotkeyOn and not buildModeOn then
         deactivate()
+        stationaryOrigin, stationarySince = nil, nil
         return
     end
+    local delay = refreshDelay(pawn)
     if not wasActive then
         wasActive = true
         logEffectParameters()
@@ -1569,7 +1668,7 @@ local function tick()
         advanceJob()
         return
     end
-    if not forceRefresh and now() - lastRefreshAt < config.refresh_interval_ms then
+    if not forceRefresh and now() - lastRefreshAt < delay then
         return
     end
     forceRefresh = false
@@ -1685,7 +1784,12 @@ local function applySetting(key, value)
     end
 
     nextTickAt = -math.huge
-    if key == "poll_interval_ms" or key == "refresh_interval_ms" or key == "scan_budget_ms"
+    if key == "scan_budget_ms" then
+        -- The next slice must use the newly selected budget.
+        adaptiveBudget, scanCheckEvery = nil, CLOCK_CHECK_EVERY
+        return
+    end
+    if key == "poll_interval_ms" or key == "refresh_interval_ms"
         or key == "chat_messages" or key == "toggle_key" or key == "cache_rebuild_interval_ms" then return end
 
     if key == "radius_meters" or key == "cache_margin_meters" or key == "spawner_match_distance_cm" then
@@ -1731,7 +1835,10 @@ local function onLoop()
     local time = now()
     if time < nextTickAt then return end
     nextTickAt = time + config.poll_interval_ms
+    local started = now()
     runTick()
+    profileRecord("update tick", now() - started)
+    profileReport()
 end
 
 -- A game-thread timer keeps the scheduler and its native object use on the same thread.
