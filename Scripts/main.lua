@@ -658,8 +658,9 @@ local function surfaceBeamVector(world, vector, label)
             label, vector.X, vector.Y, vector.Z, ok and groundZ and string.format("%.0f", groundZ) or "unavailable",
             z, config.resource_beam_height_cm))
     end
-    if z == vector.Z then return vector end
-    return { X = vector.X, Y = vector.Y, Z = z }
+    local surfaceFound = ok and groundZ ~= nil
+    if z == vector.Z then return vector, surfaceFound end
+    return { X = vector.X, Y = vector.Y, Z = z }, surfaceFound
 end
 
 -- reuses a hidden marker from the pool if there is one, otherwise spawns a new one
@@ -667,7 +668,17 @@ local function acquireMarker(world, marker)
     if marker.singleBeam then
         local label = marker.resource.label
         local vector = marker.vector
-        if SURFACE_BEAM_LABELS[label] then vector = surfaceBeamVector(world, vector, label) end
+        if SURFACE_BEAM_LABELS[label] then
+            -- Existing visible beams never reach this function. Reuse a
+            -- successful placement when this cached piece is shown again.
+            if marker.surfaceVector then
+                vector = marker.surfaceVector
+            else
+                local placed, found = surfaceBeamVector(world, vector, label)
+                vector = placed
+                if found then marker.surfaceVector = placed end
+            end
+        end
         return treeBeam.spawn(world, vector, ZERO_ROTATION, marker.resource)
     end
     while #freeMarkers > 0 do
@@ -757,12 +768,23 @@ local function countInto(map, key)
     map[key] = (map[key] or 0) + 1
 end
 
--- rebuild once the player left the cache margin or the cache is older then cache_rebuild_interval_ms
+-- Empty foliage results can be reused briefly near the original scan point.
+-- Keep the original timestamp and position when reusing them.
+local function canReuseEmptyFoliage(origin)
+    return cache ~= nil and cache.emptyFoliageOrigin ~= nil
+        and distanceSq2D(cache.emptyFoliageOrigin, origin) <= CACHE_MARGIN_SQ / 4
+        and now() - cache.emptyFoliageAt < math.min(config.cache_rebuild_interval_ms * 2, 120000)
+end
+
+-- Rebuild after moving beyond the cache margin or when cached data expires.
 local function cacheIsStale(origin)
     if cache == nil then
         return true
     end
     if distanceSq2D(cache.origin, origin) > CACHE_MARGIN_SQ then
+        return true
+    end
+    if config.show_trees and cache.emptyFoliageOrigin and not canReuseEmptyFoliage(origin) then
         return true
     end
     return now() - cache.builtAt > config.cache_rebuild_interval_ms
@@ -983,8 +1005,16 @@ local function evaluateRock(current, entry)
     end
     -- Nearby copper rocks and item drops cannot occupy a quartz spawner.
     local occupantClass = entry.className == QUARTZ_SPAWNER_CLASS and QUARTZ_ROCK_CLASS or nil
-    local occupant, occupantSq = nearestOccupant(current.grid, entry.location, occupantClass,
-        entry.expectedStoneId, entry.minedStone)
+    -- A node's matching inputs stay fixed for the lifetime of its location cache.
+    -- The occupancy grid and these results are replaced together after each scan.
+    local match = current.matches[entry]
+    if match == nil then
+        local occupant, distance = nearestOccupant(current.grid, entry.location, occupantClass,
+            entry.expectedStoneId, entry.minedStone)
+        match = { occupant = occupant, distance = distance }
+        current.matches[entry] = match
+    end
+    local occupant, occupantSq = match.occupant, match.distance
     if config.diagnostics and entry.minedStone and announceNextResult then
         local nearest, nearestSq = nearestOccupant(current.grid, entry.location)
         log(string.format("diag stone %s at (%.0f, %.0f, %.0f), expected %s: %s; nearest %s",
@@ -1123,6 +1153,7 @@ local function logReport(report)
         return
     end
     if report.cacheRebuilt then
+        if report.foliageReused then log("diag foliage scan skipped: cached empty area") end
         log(string.format("diag cache rebuilt in %.1f ms: foliage in memory %d (no location %d, within reach %d),"
             .. " spawners %d (listed within reach %d)",
             report.cacheMs, report.foliageTotal, report.foliageWithoutLocation, report.foliageNearby,
@@ -1162,7 +1193,15 @@ local STAGES = {
         if not current.rebuild or not config.show_trees then
             return true
         end
-        current.report.foliageTotal = loadList(current, "PalFoliageInstance")
+        if canReuseEmptyFoliage(current.origin) then
+            current.emptyFoliageOrigin = cache.emptyFoliageOrigin
+            current.emptyFoliageAt = cache.emptyFoliageAt
+            current.report.foliageReused = true
+            return true
+        end
+        local total, reliable = loadList(current, "PalFoliageInstance")
+        current.report.foliageTotal = total
+        current.foliageScanReliable = reliable
         return true
     end,
     -- foliage in reach
@@ -1184,7 +1223,14 @@ local STAGES = {
     -- save cache
     function(current)
         if current.rebuild then
-            cache = { origin = current.origin, builtAt = now(), foliage = current.foliage, spawners = current.spawners }
+            if current.foliageScanReliable and #current.foliage == 0 then
+                current.emptyFoliageOrigin = current.origin
+                current.emptyFoliageAt = now()
+            end
+            cache = {
+                origin = current.origin, builtAt = now(), foliage = current.foliage, spawners = current.spawners,
+                emptyFoliageOrigin = current.emptyFoliageOrigin, emptyFoliageAt = current.emptyFoliageAt,
+            }
             current.report.cacheRebuilt = true
             current.report.cacheMs = now() - current.started
             current.report.foliageNearby = #current.foliage
@@ -1207,6 +1253,7 @@ local STAGES = {
         if occupantCache and now() - occupantCache.builtAt < config.rock_refresh_interval_ms
             and distanceSq2D(current.origin, occupantCache.origin) <= CACHE_MARGIN_SQ then
             current.grid = occupantCache.grid
+            current.matches = occupantCache.matches
             current.report.mapObjectsTotal = occupantCache.total
             current.report.mapObjectsNearby = occupantCache.nearby
             return true
@@ -1216,6 +1263,7 @@ local STAGES = {
         if reliable then
             current.scanningOccupants = true
             current.grid = {}
+            current.matches = {}
         else
             current.list = nil
         end
@@ -1225,7 +1273,7 @@ local STAGES = {
         if not current.scanningOccupants then return true end
         if not sweepList(current, deadline, CLOCK_CHECK_EVERY, collectOccupant) then return false end
         occupantCache = {
-            grid = current.grid, origin = current.origin, builtAt = now(),
+            grid = current.grid, matches = current.matches, origin = current.origin, builtAt = now(),
             total = current.report.mapObjectsTotal, nearby = current.report.mapObjectsNearby,
         }
         return true
