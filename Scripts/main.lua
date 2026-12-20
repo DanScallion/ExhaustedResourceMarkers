@@ -206,7 +206,7 @@ local config = loadConfig()
 local ZERO_ROTATION = { Pitch = 0, Yaw = 0, Roll = 0 }
 local KEY_CELL_CM = 50 -- markers closer than this share a kye
 local GRID_STRIDE = 1048576 -- packs grid cell x and y into one number, so no strings are built per lookup
-local CLOCK_CHECK_EVERY = 32 -- items bewteen clock checks while scanning
+local CLOCK_CHECK_EVERY = 8 -- check the time budget frequently during object scans
 local SPAWN_CLOCK_CHECK_EVERY = 4 -- spawning is slower, so the clock is checked more often
 local MAX_CONSECUTIVE_FAILURES = 10 -- this many errors in a row switch the mod off until restart
 local MAX_SPAWN_FAILURES = 3
@@ -746,6 +746,10 @@ local function newReport()
         labels = {},
         spawned = 0,
         wallMs = 0,
+        slowestStageMs = 0,
+        slowestStage = 0,
+        slowestFindMs = 0,
+        slowestFindClass = "",
     }
 end
 
@@ -809,7 +813,15 @@ end
 
 -- FindAllOf result stored on the job, empty list if it failed
 local function loadList(target, classNameToFind)
+    local started = config.diagnostics and now()
     local ok, all = pcall(FindAllOf, classNameToFind)
+    if started and target.report then
+        local elapsed = now() - started
+        if elapsed > target.report.slowestFindMs then
+            target.report.slowestFindMs = elapsed
+            target.report.slowestFindClass = classNameToFind
+        end
+    end
     if not ok then
         logLimited("find:" .. classNameToFind, "FindAllOf(" .. classNameToFind .. ") failed: " .. tostring(all))
     end
@@ -1128,6 +1140,8 @@ local function logReport(report)
         .. " (map objects in memory " .. report.mapObjectsTotal .. ", within reach " .. report.mapObjectsNearby .. ")")
     log(string.format("diag refresh took %.1f ms wall over %d slice(s); markers: %s; %d newly shown",
         report.wallMs, report.slices, formatCounts(report.labels), report.spawned))
+    log(string.format("diag slowest stage call: %.1f ms (stage %d); slowest FindAllOf: %.1f ms (%s)",
+        report.slowestStageMs, report.slowestStage, report.slowestFindMs, report.slowestFindClass))
     logProperties()
 end
 
@@ -1292,7 +1306,14 @@ local function advanceJob()
     job.report.slices = job.report.slices + 1
     while job ~= nil and job.stage <= #STAGES do
         local stage = job.stage
+        local started = config.diagnostics and now()
         local ok, done = pcall(STAGES[stage], job, deadline)
+        if started then
+            local elapsed = now() - started
+            if elapsed > job.report.slowestStageMs then
+                job.report.slowestStageMs, job.report.slowestStage = elapsed, stage
+            end
+        end
         if not ok then
             refreshFailures = refreshFailures + 1
             recordFailure("refresh stage " .. stage, done, refreshFailures)
@@ -1466,7 +1487,10 @@ local function deactivate()
         return
     end
     wasActive = false
-    job, cache, occupantCache = nil, nil, nil
+    -- Keep location and occupancy caches across brief build-menu toggles.
+    -- Their normal age and distance checks still apply on the next refresh.
+    -- Session changes and settings changes invalidate them separately.
+    job = nil
     hideAllMarkers()
 end
 
