@@ -15,36 +15,48 @@ return function(valid, log, config)
     local colorParameter
     local prototype = {}
 
+    -- Preload only outside an active player session. UE4SS LoadAsset is
+    -- synchronous, so never call it from ready() during gameplay.
+    local attempted = false
+    local scannedRegistry = false
     local function loadMesh()
         local current = LoadAsset(ASSET)
         if valid(current) then return current end
-
-        local helpers = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
-        if not valid(helpers) then return nil end
-        local registry = helpers:GetAssetRegistry()
-        if not valid(registry) then return nil end
-        registry:ScanPathsSynchronous({ ASSET_FOLDER }, true, false)
+        if not scannedRegistry then
+            scannedRegistry = true
+            local helpers = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
+            if valid(helpers) then
+                local registry = helpers:GetAssetRegistry()
+                if valid(registry) then registry:ScanPathsSynchronous({ ASSET_FOLDER }, true, false) end
+            end
+        end
         return LoadAsset(ASSET)
     end
-
-    function prototype.ready()
+    function prototype.preload()
         if valid(actorClass) and valid(mesh) then return true end
         if os.clock() < retryAt then return false end
+        attempted = true
         local ok, loadedClass, loadedMesh = pcall(function()
             return StaticFindObject(SPAWN_CLASS), loadMesh()
         end)
         if not ok or not valid(loadedClass) or not valid(loadedMesh) then
             retryAt = os.clock() + RETRY_SECONDS
-            if not retrying then
-                log("custom beam asset unavailable; using the fallback and retrying")
-            end
+            if not retrying then log("custom beam preload failed; retrying later") end
             retrying = true
             return false
         end
         actorClass, mesh = loadedClass, loadedMesh
-        log(retrying and "custom beam recovered; switching back from the fallback" or "loaded the custom beam mesh")
+        log("custom beam preloaded")
         retrying = false
         return true
+    end
+
+    function prototype.ready()
+        return valid(actorClass) and valid(mesh)
+    end
+
+    function prototype.pending()
+        return not attempted
     end
 
     function prototype.owns(actor)
@@ -143,6 +155,8 @@ return function(valid, log, config)
     function prototype.reset()
         actorClass, mesh = nil, nil
         retryAt, retrying, showed = 0, false, false
+        attempted = false
+        scannedRegistry = false
         owned = setmetatable({}, { __mode = "k" })
         free = {}
     end

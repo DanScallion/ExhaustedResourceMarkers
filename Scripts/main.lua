@@ -1649,8 +1649,18 @@ local function tick()
     local pawn = getPawn()
     if pawn == nil then
         endSession("no player")
+        treeBeam.preload()
         return
     end
+    -- Some launches already have a pawn when the mod starts.
+    -- Attempt the custom asset load once here as well as on the title screen.
+    if not treeBeam.ready() then
+        if treeBeam.preload() then
+            forceRefresh = true
+            job = nil
+        end
+    end
+
     if not trackSession(pawn) then
         return
     end
