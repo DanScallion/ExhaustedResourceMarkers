@@ -661,6 +661,25 @@ local SURFACE_BEAM_LABELS = {
     quartz = true, paldium = true, crystal = true, ["rare ore"] = true,
 }
 
+-- Only use landscape hits to raise resource beams. Buildings can block a
+-- vertical trace above the resource even when their top faces point upward.
+local function surfaceHitActor(hit)
+    local ok, actor = pcall(function() return hit:GetActor() end)
+    if ok and isValid(actor) then return actor end
+    ok, actor = pcall(function() return hit.Actor end)
+    if ok and isValid(actor) then return actor end
+    ok, actor = pcall(function() return hit.HitObjectHandle.Actor end)
+    if ok and isValid(actor) then return actor end
+    return nil
+end
+
+local function isLandscapeActor(actor)
+    local ok, result = pcall(function()
+        return actor:IsA("/Script/Landscape.LandscapeProxy")
+    end)
+    return ok and result == true
+end
+
 local function surfaceBeamVector(world, vector, label)
     local traceStarted = now()
     local ok, groundZ = pcall(function()
@@ -668,15 +687,26 @@ local function surfaceBeamVector(world, vector, label)
         if not isValid(library) then return nil end
         local start = { X = vector.X, Y = vector.Y, Z = vector.Z + 2000 }
         local finish = { X = vector.X, Y = vector.Y, Z = vector.Z - 2000 }
-        local hit = {}
+        local ignored = {}
         local noDebug = { R = 0, G = 0, B = 0, A = 0 }
-        if not library:LineTraceSingle(world, start, finish, 0, false, {}, 0, hit, true, noDebug, noDebug, 0) then
-            return nil
+        for _ = 1, 8 do
+            local hit = {}
+            if not library:LineTraceSingle(world, start, finish, 0, false, ignored, 0, hit, true, noDebug, noDebug, 0) then
+                return nil
+            end
+            local actor = surfaceHitActor(hit)
+            -- An unidentified hit must not lift the beam onto a structure.
+            if not actor then return nil end
+            if isLandscapeActor(actor) then
+                local point, normal = hit.ImpactPoint, hit.ImpactNormal
+                if point and normal and normal.Z >= 0.45 and point.Z >= finish.Z and point.Z < start.Z then
+                    return point.Z
+                end
+                return nil
+            end
+            ignored[#ignored + 1] = actor
         end
-        local point, normal = hit.ImpactPoint, hit.ImpactNormal
-        if point and normal and normal.Z >= 0.45 and point.Z >= finish.Z and point.Z < start.Z then
-            return point.Z
-        end
+        return nil
     end)
     profileRecord("surface trace", now() - traceStarted)
     local z = ok and groundZ and math.max(vector.Z, groundZ + 12) or vector.Z
