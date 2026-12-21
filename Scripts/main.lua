@@ -246,6 +246,8 @@ local builderSearchAt = 0
 local cache, occupantCache = nil, nil
 local job = nil
 local activeMarkers = {} -- marker key -> component on screen
+local markerLocations, missedRefreshes = {}, {}
+local MARKER_MISS_GRACE = 2
 local freeMarkers = {} -- hidden components wating for reuse
 local beamAsset = nil
 local assetRetryAt = 0
@@ -760,6 +762,7 @@ local function hideAllMarkers()
         releaseMarker(component)
         activeMarkers[key] = nil
     end
+    markerLocations, missedRefreshes = {}, {}
 end
 
 local function newReport()
@@ -1035,7 +1038,7 @@ local function evaluateTree(current, entry)
         return
     end
     local distanceSq = distanceSq2D(entry.location, current.origin)
-    if distanceSq > RADIUS_SQ then
+    if distanceSq > REACH_SQ then
         return
     end
     if config.diagnostics then
@@ -1048,7 +1051,7 @@ end
 -- no map object within spawner_match_distance_cm of the spawner, so the rock was minned
 local function evaluateRock(current, entry)
     local distanceSq = distanceSq2D(entry.location, current.origin)
-    if distanceSq > RADIUS_SQ or entry.object == nil then return end
+    if distanceSq > REACH_SQ or entry.object == nil then return end
     if not isValid(entry.object) then
         entry.object = nil
         return
@@ -1137,12 +1140,25 @@ end
 
 -- only sorted when there are more spots than max_markers, so the closest ones win
 local function selectMarkers(current)
-    local markers = current.markers
+    -- A scan may span many seconds while the player moves. Select against
+    -- the current position when possible, using candidates from the scan margin.
+    local pawn = getPawn()
+    local liveOrigin = pawn and actorLocation(pawn) or nil
+    current.liveOrigin = liveOrigin or current.origin
+    local markers = {}
+    for _, marker in ipairs(current.markers) do
+        marker.distanceSq = distanceSq2D(marker.location, current.liveOrigin)
+        if marker.distanceSq <= RADIUS_SQ then
+            markers[#markers + 1] = marker
+        end
+    end
     if #markers > config.max_markers then
         table.sort(markers, byDistance)
     end
     local wanted = {}
     local singleBeam = #markers > 0 and treeBeam.ready()
+    -- Do not show the fallback while the preload has not yet been attempted.
+    if not singleBeam then return wanted end
     for index = 1, math.min(#markers, config.max_markers) do
         local marker = markers[index]
         local pieces = piecesOf(marker, singleBeam)
@@ -1240,6 +1256,9 @@ local function spawnPending(current, item)
         return
     end
     activeMarkers[item.key] = component
+    local v = item.marker.vector
+    markerLocations[item.key] = { x = v.X, y = v.Y, z = v.Z }
+    missedRefreshes[item.key] = nil
     current.report.spawned = current.report.spawned + 1
 end
 
@@ -1359,9 +1378,20 @@ local STAGES = {
     function(current)
         local wanted = selectMarkers(current)
         for key, component in pairs(activeMarkers) do
-            if wanted[key] == nil or not isValid(component) then
+            local location = markerLocations[key]
+            local valid = isValid(component)
+            local outside = location and distanceSq2D(location, current.liveOrigin or current.origin) > RADIUS_SQ
+            if wanted[key] then
+                missedRefreshes[key] = nil
+            else
+                missedRefreshes[key] = (missedRefreshes[key] or 0) + 1
+            end
+            -- A completed scan can temporarily miss a streamed node. Keep its
+            -- existing beam through two misses, unless it is outside the radius.
+            if not valid or outside or (missedRefreshes[key] or 0) > MARKER_MISS_GRACE then
                 releaseMarker(component)
                 activeMarkers[key] = nil
+                markerLocations[key], missedRefreshes[key] = nil, nil
             end
         end
         local pending = {}
@@ -1578,6 +1608,7 @@ local function endSession(reason)
     tickFailures, refreshFailures = 0, 0
     buildModeOn = false
     activeMarkers = {}
+    markerLocations, missedRefreshes = {}, {}
     freeMarkers = {}
     treeBeam.reset()
     log("session ended (" .. reason .. "), marker references dropped")
@@ -1761,6 +1792,7 @@ local function clearMarkerEffects()
     for _, component in pairs(activeMarkers) do destroyMarker(component) end
     for _, component in ipairs(freeMarkers) do destroyMarker(component) end
     activeMarkers, freeMarkers = {}, {}
+    markerLocations, missedRefreshes = {}, {}
 end
 
 local function applySetting(key, value)
