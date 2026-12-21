@@ -2,7 +2,12 @@
 local M = {}
 local seen = setmetatable({}, { __mode = "k" })
 local hooked, inspected, lastEvent = {}, {}, {}
-local hookCount, attempts = 0, 0
+local hookCount, attempts, eventKeys = 0, 0, 0
+local targets = {
+    OnDamaged = true,
+    BroadcastDestroyPoolableObjectWithDestroyFX = true,
+    BroadcastPlayRespawnFX = true,
+}
 local function log(message) print("[ERM Probe] " .. message .. "\n") end
 
 function M.observe(entry, kind, state, location)
@@ -14,6 +19,35 @@ function M.observe(entry, kind, state, location)
     end
 end
 
+-- Read the hook context while it is valid. Do not retain the UObject.
+local function describeContext(context)
+    local object = context:get()
+    if not object or not object:IsValid() then return nil end
+    local class = object:GetClass():GetFName():ToString()
+    local position = object:K2_GetActorLocation()
+    if not position then return nil end
+    return class, position.X, position.Y, position.Z
+end
+
+local function recordCallback(path, context)
+    local ok, class, x, y, z = pcall(describeContext, context)
+    if not ok or not class or type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+        local key, time = path .. ":unknown", os.time()
+        if not lastEvent[key] or time - lastEvent[key] >= 5 then
+            lastEvent[key] = time
+            log("callback " .. path .. " context unavailable")
+        end
+        return
+    end
+    local key = string.format("%s:%s:%.0f:%.0f:%.0f", path, class, x, y, z)
+    local time = os.time()
+    if lastEvent[key] and time - lastEvent[key] < 5 then return end
+    eventKeys = eventKeys + 1
+    if eventKeys > 4096 then lastEvent, eventKeys = {}, 1 end
+    lastEvent[key] = time
+    log(string.format("callback %s class=%s position=(%.0f, %.0f, %.0f)", path, class, x, y, z))
+end
+
 local function inspect(class)
     for depth = 1, 8 do
         if not class or not class:IsValid() then return end
@@ -22,18 +56,12 @@ local function inspect(class)
         inspected[name] = true
         class:ForEachFunction(function(fn)
             local full = fn:GetFullName()
-            local lower = (full:match(":([^:]+)$") or ""):lower()
-            local relevant = lower:find("damage", 1, true) or lower:find("respawn", 1, true)
-                or lower:find("harvest", 1, true) or lower:find("destroy", 1, true)
-                or lower:find("changestate", 1, true)
+            local relevant = targets[full:match(":([^:]+)$")] == true
+                and full:find("/Script/Pal.PalMapObject:", 1, true) ~= nil
             local path = full:match("^Function (.+)$")
             if relevant and path and not hooked[path] and hookCount < 24 then
-                local ok, err = pcall(RegisterHook, path, function()
-                    local time = os.time()
-                    if not lastEvent[path] or time - lastEvent[path] >= 5 then
-                        lastEvent[path] = time
-                        log("callback " .. path)
-                    end
+                local ok, err = pcall(RegisterHook, path, function(context)
+                    recordCallback(path, context)
                 end)
                 if ok then
                     hooked[path] = true

@@ -1,0 +1,29 @@
+Exhausted Resource Markers - probe findings
+
+Discovery
+- 15 candidate hooks registered.
+
+Callbacks observed
+- PalMapObject:OnDamaged
+- PalMapObject:BroadcastShouldPlayDestroyFX
+- PalMapObject:BroadcastShouldNotPlayBuildCancelDestroyFX
+- PalMapObject:BroadcastDestroyPoolableObjectWithDestroyFX
+- PalMapObject:BroadcastPlayRespawnFX
+- Actor:K2_DestroyActor
+
+Registered, no callback observed
+- Actor:SetAutoDestroyWhenFinished
+- Actor:ReceiveRadialDamage
+- Actor:ReceivePointDamage
+- Actor:ReceiveDestroyed
+- Actor:ReceiveAnyDamage
+- Actor:IsActorBeingDestroyed
+- PalMapObject:BroadcastShouldPlayBuildCancelDestroyFX
+- PalMapObject:BroadcastShouldNotPlayDestroyFX
+- PalMapObject:BroadcastDestroyPoolableObject
+
+State polling observed
+- Trees: 0 -> 2 and 2 -> 0.
+- Rocks: occupied -> depleted and depleted -> occupied.
+- Rock respawn callbacks were not tied to individual resource types or coordinates.
+- Callback logging was rate-limited per function to once per 5 seconds.
