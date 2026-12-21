@@ -6,7 +6,6 @@ local function log(message)
     pcall(print, TAG .. tostring(message) .. "\n")
 end
 
-local probe = require("probe")
 local helpersOk, UEHelpers = pcall(require, "UEHelpers")
 if not helpersOk then
     UEHelpers = nil
@@ -1060,7 +1059,6 @@ local function evaluateTree(current, entry)
     if state == nil then
         return
     end
-    probe.observe(entry, "tree", state, entry.location)
     if config.diagnostics then
         countInto(current.report.states, state)
     end
@@ -1105,7 +1103,6 @@ local function evaluateRock(current, entry)
         current.matches[entry] = match
     end
     local occupant, occupantSq = match.occupant, match.distance
-    probe.observe(entry, "rock", occupant ~= nil and occupantSq <= MATCH_SQ and "occupied" or "depleted", entry.location)
     if config.diagnostics and entry.minedStone and announceNextResult then
         local nearest, nearestSq = nearestOccupant(current.grid, entry.location)
         log(string.format("diag stone %s at (%.0f, %.0f, %.0f), expected %s: %s; nearest %s",
@@ -1456,7 +1453,6 @@ local STAGES = {
 }
 
 local function finishJob()
-    probe.report()
     job = nil
     lastRefreshAt = now()
 end

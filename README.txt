@@ -10,6 +10,10 @@ CHANGELOG
 
 2.0.0
 
+- Removed experimental event probes from the release. Resource detection
+  uses the regular scans again. Research code remains in the GitHub
+  repository under dev/probes and is excluded from release packages.
+
 - Clarified marker timing in the log. Refresh messages show how long it
   takes to finish finding and placing markers across multiple frames.
   A startup message explains how to read these timings.

@@ -1,5 +1,7 @@
 -- Temporary read-only callback probe. Remove after identifying reliable events.
 local M = {}
+local listener
+function M.setListener(fn) listener = fn end
 local function log(message) print("[ERM Probe] " .. message .. "\n") end
 local seen = setmetatable({}, { __mode = "k" })
 local hooked, inspected, lastEvent = {}, {}, {}
@@ -107,6 +109,10 @@ local function recordCallback(path, context)
     if class:find("DamagableRock", 1, true) then
         callbacks = callbacks + 1
         queueEvent(path, x, y, z)
+        if listener and (path:find("BroadcastPlayRespawnFX", 1, true)
+            or path:find("BroadcastDestroyPoolableObjectWithDestroyFX", 1, true)) then
+            listener(x, y, z, path)
+        end
     end
     log(string.format("callback %s class=%s position=(%.0f, %.0f, %.0f)", path, class, x, y, z))
 end
