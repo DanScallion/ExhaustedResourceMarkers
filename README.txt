@@ -1,4 +1,4 @@
-Exhausted Resource Markers - 1.2.2
+Exhausted Resource Markers - 2.0.0
 
 Are you tired of not knowing if you build over tree or rocks or iron or other resources? I was, so I made this simple mod to show markers, 
 either press F9 or try to build something, it will show markers for every type of resource. This way you can avoid building over resources 
@@ -7,6 +7,32 @@ and blocking their respawn, and my goldfish memory is too bad to remember where 
 
 CHANGELOG
 ---------
+
+2.0.0
+
+- Clarified marker timing in the log. Refresh messages show how long it
+  takes to finish finding and placing markers across multiple frames.
+  A startup message explains how to read these timings.
+- Extended the ground search for stone and ore beams to help place them
+  above terrain when the resource position is buried.
+- Removed skill fruit markers. Skill fruit trees remain in the world.
+
+- Reduced repeated scanning when opening the build menu. Nearby resource
+  matches and successful ground placements are reused where possible.
+- Separated tree and rock caches so each can refresh independently. Empty
+  areas and stationary players require fewer repeated scans.
+- Reduced scan work per frame when operations run slowly and added timing
+  diagnostics to help identify expensive operations.
+- Fixed custom beam loading when the game already has a player on startup.
+  The mod retries loading the custom beam and avoids showing the green
+  fallback while it is unavailable.
+- Reduced disappearing beams during movement. Existing beams survive two
+  missed scans, and marker selection uses your current position when a scan
+  finishes.
+- Added temporary resource probes to investigate damage, destruction and
+  respawn callbacks. The targeted probe records class and coordinates.
+  Event-based marker updates are still under investigation.
+
 1.2.2
 
 - Fixed a bug that could leave markers using the fallback effect until you

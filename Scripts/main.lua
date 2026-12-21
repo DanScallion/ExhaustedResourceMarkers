@@ -666,8 +666,8 @@ local function surfaceBeamVector(world, vector, label)
     local ok, groundZ = pcall(function()
         local library = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
         if not isValid(library) then return nil end
-        local start = { X = vector.X, Y = vector.Y, Z = vector.Z + 60 }
-        local finish = { X = vector.X, Y = vector.Y, Z = vector.Z - 100 }
+        local start = { X = vector.X, Y = vector.Y, Z = vector.Z + 2000 }
+        local finish = { X = vector.X, Y = vector.Y, Z = vector.Z - 2000 }
         local hit = {}
         local noDebug = { R = 0, G = 0, B = 0, A = 0 }
         if not library:LineTraceSingle(world, start, finish, 0, false, {}, 0, hit, true, noDebug, noDebug, 0) then
@@ -1228,7 +1228,7 @@ local function logReport(report)
     end
     if report.cacheRebuilt then
         if report.foliageReused then log("diag foliage scan skipped: cached locations") end
-        log(string.format("diag cache rebuilt in %.1f ms: foliage in memory %d (no location %d, within reach %d),"
+        log(string.format("diag cache rebuild completed after %.1f ms elapsed: foliage in memory %d (no location %d, within reach %d),"
             .. " spawners %d (listed within reach %d)",
             report.cacheMs, report.foliageTotal, report.foliageWithoutLocation, report.foliageNearby,
             report.spawnerTotal, report.spawnersNearby))
@@ -1243,7 +1243,7 @@ local function logReport(report)
     log("diag unlisted spawner classes within reach (ignored): " .. formatCounts(report.unmatchedClasses))
     log("diag map objects occupying spawners: " .. formatCounts(report.neighbourClasses)
         .. " (map objects in memory " .. report.mapObjectsTotal .. ", within reach " .. report.mapObjectsNearby .. ")")
-    log(string.format("diag refresh took %.1f ms wall over %d slice(s); markers: %s; %d newly shown",
+    log(string.format("diag marker refresh completed after %.1f ms elapsed across %d slices; markers: %s; %d newly shown",
         report.wallMs, report.slices, formatCounts(report.labels), report.spawned))
     log(string.format("diag slowest stage call: %.1f ms (stage %d); slowest FindAllOf: %.1f ms (%s)",
         report.slowestStageMs, report.slowestStage, report.slowestFindMs, report.slowestFindClass))
@@ -1894,3 +1894,4 @@ if not loopOk then
 end
 
 log("v" .. MOD_VERSION .. " loaded")
+log("Resource scans run across multiple frames. Reported refresh time is the elapsed time until marker processing finishes, including time between frames.")

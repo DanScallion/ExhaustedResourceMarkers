@@ -44,7 +44,7 @@ return {
         { label = "wood", match = { "TreeYakushima", "DamagableWood" }, color = { 0.1, 1.0, 0.1 }, height = 5.0, stack = 5, stack_step_cm = 80 },
         { label = "log", match = { "_log" }, color = { 0.55, 0.3, 0.1 } }, -- underscore so only the log spawner matches
         { label = "bone", match = { "_bone" }, color = { 1.0, 0.95, 0.8 } },
-        { label = "plant", match = { "RedBerry", "AffectionFruit", "SkillFruits", "Lotus", "Poppy", "Mushroom" }, color = { 1.0, 0.35, 0.7 } },
+        { label = "plant", match = { "RedBerry", "AffectionFruit", "Lotus", "Poppy", "Mushroom" }, color = { 1.0, 0.35, 0.7 } },
     },
 
     foliage_alive_state = 0, -- 0 = alive, any other state (1 decaying, 2 dead) gets a marker
