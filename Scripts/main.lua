@@ -1426,6 +1426,7 @@ local STAGES = {
 }
 
 local function finishJob()
+    probe.report()
     job = nil
     lastRefreshAt = now()
 end

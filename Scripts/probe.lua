@@ -1,18 +1,77 @@
 -- Temporary read-only callback probe. Remove after identifying reliable events.
 local M = {}
+local function log(message) print("[ERM Probe] " .. message .. "\n") end
 local seen = setmetatable({}, { __mode = "k" })
 local hooked, inspected, lastEvent = {}, {}, {}
 local hookCount, attempts, eventKeys = 0, 0, 0
+local pending, totals = {}, { matched = 0, unmatched = 0, missed = 0 }
+local rockSamples, callbacks, lastReport = 0, 0, 0
+local function cell(x, y)
+    return math.floor(x / 500) .. ":" .. math.floor(y / 500)
+end
+local function queueEvent(path, x, y, z)
+    local expected = path:find("BroadcastPlayRespawnFX", 1, true) and "occupied"
+        or path:find("BroadcastDestroyPoolableObjectWithDestroyFX", 1, true) and "depleted"
+    if not expected then return end
+    local key = cell(x, y)
+    local bucket = pending[key] or {}
+    pending[key] = bucket
+    if #bucket < 16 then
+        bucket[#bucket + 1] = { x = x, y = y, z = z, state = expected, at = os.time() }
+    end
+end
+local function compare(location, state)
+    local cx, cy = math.floor(location.x / 500), math.floor(location.y / 500)
+    for dx = -1, 1 do
+        for dy = -1, 1 do
+            local bucket = pending[(cx + dx) .. ":" .. (cy + dy)]
+            if bucket then
+                for i = #bucket, 1, -1 do
+                    local e = bucket[i]
+                    if e.state == state and (e.x-location.x)^2 + (e.y-location.y)^2 + (e.z-location.z)^2 <= 300^2 then
+                        totals.matched = totals.matched + 1
+                        table.remove(bucket, i)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+function M.report()
+    local time = os.time()
+    for key, bucket in pairs(pending) do
+        for i = #bucket, 1, -1 do
+            if time - bucket[i].at > 60 then
+                totals.unmatched = totals.unmatched + 1
+                table.remove(bucket, i)
+            end
+        end
+        if #bucket == 0 then pending[key] = nil end
+    end
+    if time - lastReport < 15 then return end
+    lastReport = time
+    log(string.format("comparison rocks_scanned=%d rock_callbacks=%d matched=%d expired=%d scan_transitions_without_event=%d",
+        rockSamples, callbacks, totals.matched, totals.unmatched, totals.missed))
+    totals = { matched = 0, unmatched = 0, missed = 0 }
+    rockSamples, callbacks = 0, 0
+end
 local targets = {
     OnDamaged = true,
     BroadcastDestroyPoolableObjectWithDestroyFX = true,
     BroadcastPlayRespawnFX = true,
 }
-local function log(message) print("[ERM Probe] " .. message .. "\n") end
+
 
 function M.observe(entry, kind, state, location)
     local previous = seen[entry]
     seen[entry] = state
+    if kind == "rock" then
+        rockSamples = rockSamples + 1
+        local matched = compare(location, state)
+        if previous ~= nil and previous ~= state and not matched then totals.missed = totals.missed + 1 end
+    end
     if previous ~= nil and previous ~= state then
         log(string.format("%s (%.0f, %.0f, %.0f) %s -> %s",
             kind, location.x, location.y, location.z, tostring(previous), tostring(state)))
@@ -45,6 +104,10 @@ local function recordCallback(path, context)
     eventKeys = eventKeys + 1
     if eventKeys > 4096 then lastEvent, eventKeys = {}, 1 end
     lastEvent[key] = time
+    if class:find("DamagableRock", 1, true) then
+        callbacks = callbacks + 1
+        queueEvent(path, x, y, z)
+    end
     log(string.format("callback %s class=%s position=(%.0f, %.0f, %.0f)", path, class, x, y, z))
 end
 
